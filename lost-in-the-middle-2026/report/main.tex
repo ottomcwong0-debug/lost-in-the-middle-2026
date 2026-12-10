@@ -1,0 +1,287 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{amsmath,amssymb}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{microtype}
+\usepackage{cite}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{Does ``Lost in the Middle'' Still Happen in Modern Small/Medium LLMs? An Empirical Study of Positional Bias and Quote-First Grounding}
+
+\author{
+  \IEEEauthorblockN{Wong Man Chun}
+  \IEEEauthorblockA{Student ID: 3036490110\\
+  DASE7506 Final Project (Individual)}
+}
+
+\maketitle
+
+\begin{abstract}
+Despite major advances in long-context pretraining and instruction tuning, retrieval-augmented large language models (LLMs) remain vulnerable to positional sensitivity across multi-document inputs. We investigate whether the ``Lost in the Middle'' phenomenon persists in a modern open-weights 7B model (\texttt{Qwen/Qwen2.5-7B-Instruct}) and whether an explicit extractive grounding instruction (\emph{Quote-First}: verbatim sentence quotation prior to answering) eliminates the U-shaped accuracy drop. Using a leakage-free benchmark of $N=200$ answerable SQuAD~v2 questions paired with 9 cross-article distractor paragraphs (10 documents per prompt, $\sim$1.83K tokens), we sweep the gold document across all 10 positions under format-matched \emph{Baseline} and \emph{Quote-First} prompts ($4{,}000$ deterministic greedy generations). Under the Baseline prompt, \texttt{Qwen2.5-7B-Instruct} exhibits a statistically significant U-shaped curve: Subspan Exact Match drops by $11.00$ percentage points (pp) from edge positions ($86.25\%$) to middle positions ($75.25\%$; 95\% CI $[6.88, 15.38]$, $p < 0.0002$). Decomposing failures into false refusals versus wrong non-refusal answers reveals that this degradation is driven almost entirely by false abstention, which spikes $+9.88$~pp in the middle while wrong answers remain position-invariant ($8.0\%$--$12.5\%$). Adding Quote-First grounding statistically flattens the U-curve to $+1.62$~pp (95\% CI $[-1.50, 4.75]$, $p = 0.331$), reducing U-curve depth by $85\%$ ($-9.38$~pp, $p < 0.0002$), raising middle-position Subspan EM by $+8.88$~pp ($p = 0.0016$), and cutting false refusals by $78\%$ ($12.75\% \rightarrow 2.75\%$). Mechanistic inspection shows that Quote-First locates the gold paragraph $98.95\%$ of the time across all positions, indicating that baseline positional failure reflects implicit-retrieval and abstention miscalibration rather than an absolute attention bottleneck. Complete code, configurations, outputs, and single-command reproduction scripts are publicly available at \url{https://github.com/ottomcwong0-debug/lost-in-the-middle-2026}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Large language models, long-context retrieval, positional bias, lost in the middle, quote-first prompting, reproducibility.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+
+Retrieval-augmented generation (RAG) pipelines routinely assemble $k$ candidate passages into a single prompt and ask a large language model (LLM) to synthesize a grounded answer. In their seminal study, Liu et al.~\cite{liu2024lost} demonstrated that earlier-generation LLMs exhibit a pronounced \emph{U-shaped performance curve} as the relevant (``gold'') document moves across the prompt: accuracy is highest when the gold passage appears at the very beginning (primacy) or very end (recency), and drops sharply when it is buried in the middle---a phenomenon termed \emph{Lost in the Middle}.
+
+Since that study, open-weights small and medium LLMs (3B--8B parameters) have undergone substantial architectural and data upgrades, including extended rotary position embeddings (RoPE)~\cite{su2024roformer}, multi-stage long-context continual pretraining supporting 32K--128K token windows, and post-training on synthetic long-context retrieval tasks~\cite{qwen2025qwen25}. Moreover, synthetic ``Needle-in-a-Haystack'' evaluations~\cite{kamradt2023needle} frequently report near-100\% recall across tens of thousands of tokens, creating a widespread impression that positional bias has been largely solved for short-to-medium multi-document prompts.
+
+This project rigorously tests that assumption through two focused research questions:
+\begin{enumerate}
+  \item \textbf{Persistence:} How severely does answer accuracy degrade in a modern 7B instruction-tuned LLM (\texttt{Qwen/Qwen2.5-7B-Instruct}) when a relevant paragraph is shifted across all 10 positions of a multi-document QA prompt, and what failure mode (false refusal vs.\ hallucination) drives that degradation?
+  \item \textbf{Mitigation:} Does an explicit two-step grounding instruction---\emph{``First quote the relevant sentence verbatim, then answer''} (\emph{Quote-First})---eliminate the U-shaped drop, and what accuracy, error, and latency tradeoffs does it introduce?
+\end{enumerate}
+
+Designing a clean test of these questions requires eliminating two subtle confounders common in ad-hoc prompting evaluations. First, naive random distractor sampling from SQuAD~v2 frequently draws distractors from the \emph{same} Wikipedia article or paragraphs that incidentally contain the gold answer string, blurring the true gold position. Second, comparing an unconstrained baseline prompt against a structured Quote-First prompt that requests a ``short answer'' confounds retrieval gains with answer-format length on lexical Exact Match (EM). We eliminate both confounders by enforcing zero same-article and zero answer-string distractor leakage and by aligning both conditions on an identical concise \texttt{Answer:} output schema.
+
+Our main contributions are as follows:
+\begin{itemize}
+  \item \textbf{Leakage-free, unconfounded evaluation benchmark:} A fully deterministic 10-position multi-document SQuAD~v2 evaluation suite ($N=200$ questions, $4{,}000$ total greedy generations) with verified zero distractor leakage and format-matched prompting.
+  \item \textbf{Persistence and error-mode diagnosis:} Empirical proof that \texttt{Qwen/Qwen2.5-7B-Instruct} still suffers a statistically significant $11.00$~pp Subspan EM drop ($p < 0.0002$) even at $\sim$1.83K tokens, driven overwhelmingly by a $+9.88$~pp middle-position surge in \emph{false refusals} rather than hallucinated answers.
+  \item \textbf{Mechanistic validation of Quote-First grounding:} Demonstration that Quote-First eliminates $85\%$ of the U-curve depth ($+11.00\text{ pp} \rightarrow +1.62\text{ pp}$, $p = 0.331$) while grounding quotes in the gold paragraph $98.95\%$ of the time across all positions, revealing a clear abstention--wrong-answer and output-token tradeoff.
+  \item \textbf{Agent-verifiable reproducibility:} A self-contained public repository with pinned dependencies, ungated model weights, full raw outputs, and a single-command reproduction CLI (\texttt{reproduce.py}) supporting fast verification, smoke testing, and full from-scratch execution.
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Positional Bias in Long-Context LLMs.}
+Liu et al.~\cite{liu2024lost} documented strong primacy and recency biases in multi-document question answering (NaturalQuestions) and key--value retrieval across GPT-3.5-Turbo, Claude-1.3, MPT-30B, and LongChat-13B, observing accuracy drops exceeding 15--20~pp when gold context shifted from position 1 to middle positions. Subsequent benchmarks such as RULER~\cite{hsieh2024ruler} showed that while many models pass simple single-needle retrieval tests~\cite{kamradt2023needle}, effective context utilization degrades much earlier under realistic multi-passage aggregation and distraction. Mechanistically, primacy bias has been linked to \emph{attention sinks}~\cite{xiao2024streamingllm}, where initial tokens absorb disproportionate softmax attention mass, while recency bias arises naturally from RoPE distance decay~\cite{su2024roformer} and causal next-token proximity to the final query.
+
+\textbf{Prompt-Based Grounding and Extractive Intermediate Steps.}
+Chain-of-thought prompting~\cite{wei2022cot} showed that externalizing intermediate steps into generated tokens expands a Transformer's effective working memory. In retrieval-augmented QA, citation-grounded generation frameworks such as ALCE~\cite{gao2023alce} require models to attribute claims to source passages, improving verifiability and reducing unsupported claims. Our \emph{Quote-First} intervention adapts this principle specifically to positional bias: by requiring the model to copy a verbatim evidence sentence into the immediate recency window right before generating the final answer, Quote-First decouples \emph{passage localization} from \emph{answer synthesis} without modifying model weights, attention masks, or retrieval order.
+
+\section{Methodology and Experimental Design}
+\label{sec:method}
+
+\subsection{Leakage-Free Dataset Construction}
+We construct our benchmark from the official SQuAD~2.0 development split~\cite{rajpurkar2018know} ($35$ Wikipedia articles, $1{,}204$ unique paragraphs, $5{,}928$ answerable questions). Using a fixed random seed (\texttt{seed = 42}), we sample $N=200$ answerable questions, prioritizing unique gold paragraphs so the evaluation spans diverse contexts.
+
+Each question is paired with $9$ distractor paragraphs ($10$ documents total per prompt). During an initial audit of naive uniform sampling over SQuAD~v2 paragraphs, we discovered that $47/200$ ($23.5\%$) sampled questions inadvertently included at least one distractor from the \emph{same} Wikipedia article as the gold paragraph, and $16/200$ ($8.0\%$) contained the exact gold answer string inside a distractor---both of which confound positional attribution. To eliminate leakage completely, our sampler (\texttt{src/sample\_questions.py}) enforces two hard filters on the candidate pool for every question $q$:
+\begin{enumerate}
+  \item \textbf{Cross-article exclusivity:} Every distractor paragraph must originate from a different Wikipedia article ($\text{title}(d) \neq \text{title}(d_{\text{gold}})$).
+  \item \textbf{Zero gold-answer overlap:} No distractor may contain any normalized gold answer of $q$ as a contiguous token subsequence.
+\end{enumerate}
+For each question, a fixed set of 9 distractors is drawn deterministically using per-question seed $\text{seed} + 1000 + i$, and held constant across all 10 gold-position permutations ($p \in \{1, 2, \dots, 10\}$) and both prompting conditions. An automated audit confirms $0/200$ same-article leaks and $0/200$ gold-answer leaks. Gold paragraphs average $810$ characters, and 10-document contexts average $7{,}990$ characters ($\sim$1.83K tokens with chat template and instructions).
+
+\subsection{Unconfounded Prompt Conditions}
+To evaluate whether explicit quote-first extraction mitigates positional degradation without confounding answer verbosity, both conditions share the exact same system prompt, numbered document layout (\texttt{[Document 1]} through \texttt{[Document 10]}), concise answer format (\texttt{Answer:}), and refusal phrase (\texttt{Answer: I do not know.}). Table~\ref{tab:prompts} shows the exact prompt specifications.
+
+\begin{table}[t]
+\centering
+\caption{Prompt templates for the two format-matched conditions.}
+\label{tab:prompts}
+\renewcommand{\arraystretch}{1.15}
+\footnotesize
+\begin{tabular}{@{} >{\raggedright\arraybackslash}p{0.20\columnwidth} >{\raggedright\arraybackslash}p{0.75\columnwidth} @{}}
+\toprule
+\textbf{Component} & \textbf{Exact Prompt Text} \\
+\midrule
+System (shared) & \emph{You are a helpful assistant that answers questions accurately based only on the provided documents.} \\
+\midrule
+User prefix (shared) & \texttt{[Document 1]}\newline $\langle d_1 \rangle$ \dots\ \texttt{[Document 10]}\newline $\langle d_{10} \rangle$\newline \texttt{Question:} $\langle q \rangle$ \\
+\midrule
+\textbf{Baseline} instruction & \emph{Answer the question using only the documents above. Give a concise, short answer on a single line beginning with `Answer:'. If the answer is not present in the documents, write `Answer: I do not know.'} \\
+\midrule
+\textbf{Quote-First} instruction & \emph{First, quote verbatim the single sentence from the documents above that is most relevant to the question on a line beginning with `Quote:'. Then, on a new line beginning with `Answer:', give a concise, short answer to the question. Use only the documents above. If the answer is not present in the documents, write `Answer: I do not know.'} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Model, Quantization, and Deterministic Inference}
+We evaluate \texttt{Qwen/Qwen2.5-7B-Instruct}~\cite{qwen2025qwen25}, a widely deployed 7.6B-parameter open-weights model supporting up to 128K context length (32K native). To ensure broad reproducibility on consumer hardware without requiring gated credentials, the model is loaded in 4-bit NormalFloat (NF4) with double quantization and \texttt{bfloat16} compute~\cite{dettmers2023qlora} via \texttt{bitsandbytes 0.50.2} and \texttt{transformers 5.27.0} using PyTorch scaled dot-product attention (\texttt{sdpa}). All $4{,}000$ generations ($200 \times 10 \times 2$) use deterministic greedy decoding (\texttt{do\_sample=False}) with fixed seeds.
+
+Positions for each $(q, \text{condition})$ pair are batched together (\texttt{batch\_size = 2}, left-padded) because permutations of the same 10 paragraphs share identical token lengths, eliminating padding overhead while keeping peak VRAM at $7.8 / 10.2$~GB on an NVIDIA RTX 3080 (avoiding host-memory spillover). Generation budgets are set to $64$ new tokens for Baseline and $220$ new tokens for Quote-First (calibrated via pilot runs after observing that a 160-token cap occasionally truncated long quoted sentences before the \texttt{Answer:} line). The full $4{,}000$-record sweep executes at $\sim$0.99 records/second ($\sim$67 minutes total).
+
+\subsection{Evaluation Metrics and Statistical Testing}
+All answers are extracted after the final \texttt{Answer:} marker (stripping repeated prefixes, outer quotes, and markdown emphasis) and normalized via standard SQuAD normalization (lowercasing, punctuation removal, English article stripping \texttt{a/an/the}, and whitespace collapsing)~\cite{rajpurkar2018know}. We report five complementary metrics:
+\begin{enumerate}
+  \item \textbf{Subspan Exact Match (Subspan EM, primary):} Following Liu et al.~\cite{liu2024lost}, a non-refusal prediction is correct if any normalized gold answer appears as a contiguous \emph{token subsequence} within the normalized prediction. Using word-boundary token subsequences (rather than raw character substrings) prevents partial-word false positives while remaining robust to short sentence wrappers emitted by instruction-tuned models.
+  \item \textbf{Strict SQuAD EM and Token F1:} Standard SQuAD exact equality and token-overlap F1 across all reference answers.
+  \item \textbf{Exact 3-Way Error Partition:} Since every question is answerable by construction, every response falls into exactly one of three mutually exclusive buckets summing to $100\%$:
+  \begin{equation}
+    \text{Subspan EM} + \text{Refusal} + \text{Wrong Answer} = 100\%,
+  \end{equation}
+  where \emph{Refusal} flags abstention expressions (e.g., \emph{``I do not know''}, \emph{``not mentioned in the documents''}) and \emph{Wrong Answer} (hallucination/error) flags non-refusal predictions with $\text{Subspan EM} = 0$.
+  \item \textbf{Gold-Quote Grounding Rate (\texttt{quote\_from\_gold}):} For Quote-First, we extract the \texttt{Quote:} line and verify whether the normalized quote appears inside the gold paragraph (or shares $\ge 85\%$ token precision with it for quotes of $\ge 3$ tokens). This directly measures whether passage localization succeeded independently of final answer extraction.
+\end{enumerate}
+
+To quantify positional degradation, we define the \textbf{U-curve depth} $\Delta_{\text{U}}$ as the paired difference between edge accuracy (positions $1$ and $10$) and middle accuracy (positions $4, 5, 6, 7$):
+\begin{equation}
+  \Delta_{\text{U}} = \frac{1}{N}\sum_{i=1}^{N}\left(\frac{a_{i,1} + a_{i,10}}{2} - \frac{1}{4}\sum_{p=4}^{7} a_{i,p}\right),
+\end{equation}
+where $a_{i,p} \in \{0, 1\}$ is the score on question $i$ at gold position $p$. We compute 95\% percentile confidence intervals and two-sided $p$-values via paired question-level bootstrap ($5{,}000$ resamples, fixed seed $42$)~\cite{efron1993bootstrap}, alongside exact two-sided McNemar binomial tests~\cite{mcnemar1947note} for pairwise position and condition comparisons.
+
+\section{Experimental Results}
+\label{sec:results}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../outputs/figure1_ucurve.pdf}
+  \caption{Main experimental results on SQuAD~v2 ($N=200$ questions, 10 documents/prompt, \texttt{Qwen/Qwen2.5-7B-Instruct}). Shaded bands denote 95\% bootstrap confidence intervals ($5{,}000$ resamples). \textbf{(a)}~Baseline exhibits a classic U-shaped Subspan EM curve ($\Delta_{\text{U}} = +11.00$~pp, $p < 0.0002$), whereas Quote-First remains flat ($\Delta_{\text{U}} = +1.62$~pp, $p = 0.331$). \textbf{(b)}~Failure decomposition shows that Baseline's positional drop is driven almost entirely by a middle-position surge in false refusals (inverted-U), while wrong non-refusal answers stay nearly constant across positions.}
+  \label{fig:ucurve}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Position-wise breakdown on SQuAD~v2 (10 documents/prompt, $N=200$ questions, \texttt{Qwen/Qwen2.5-7B-Instruct}, $4{,}000$ total runs). Subspan EM + Refusal + Wrong Ans. $= 100\%$ at every row.}
+\label{tab:main}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrrrrrr@{}}
+\toprule
+Condition & Gold Pos. & Subspan EM (\%) & EM (\%) & Token F1 & Refusal (\%) & Wrong (\%) & Gold Quote (\%) & Prompt Tok. \\
+\midrule
+\multirow{10}{*}{Baseline}
+ & 1 (first) & 84.5 & 35.0 & 0.587 & 6.0 & 9.5 & -- & 1828.1 \\
+ & 2         & 73.5 & 30.0 & 0.519 & 14.0 & 12.5 & -- & 1828.1 \\
+ & 3         & 72.0 & 28.5 & 0.499 & 17.0 & 11.0 & -- & 1828.1 \\
+ & 4         & 78.0 & 30.0 & 0.525 & 13.0 & 9.0 & -- & 1828.1 \\
+ & 5         & 73.5 & 29.0 & 0.511 & 16.0 & 10.5 & -- & 1828.1 \\
+ & 6         & 74.5 & 29.0 & 0.508 & 15.0 & 10.5 & -- & 1828.1 \\
+ & 7         & 75.0 & 30.0 & 0.518 & 15.5 & 9.5 & -- & 1828.1 \\
+ & 8         & 77.0 & 30.0 & 0.526 & 15.0 & 8.0 & -- & 1828.1 \\
+ & 9         & 79.0 & 32.5 & 0.557 & 12.0 & 9.0 & -- & 1828.1 \\
+ & 10 (last) & 88.0 & 39.0 & 0.635 & 4.0 & 8.0 & -- & 1828.1 \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Baseline (All / Edges / Mid)}} & \textbf{77.5} / 86.2 / 75.2 & 31.3 & 0.538 & 12.8 & 9.8 & -- & 1828.1 \\
+\midrule
+\multirow{10}{*}{Quote-First}
+ & 1 (first) & 84.5 & 36.5 & 0.610 & 2.0 & 13.5 & 98.0 & 1858.1 \\
+ & 2         & 84.5 & 32.0 & 0.581 & 2.0 & 13.5 & 99.5 & 1858.1 \\
+ & 3         & 82.0 & 29.5 & 0.564 & 3.5 & 14.5 & 99.0 & 1858.1 \\
+ & 4         & 84.5 & 31.5 & 0.572 & 2.5 & 13.0 & 99.0 & 1858.1 \\
+ & 5         & 84.5 & 35.0 & 0.592 & 3.0 & 12.5 & 99.5 & 1858.1 \\
+ & 6         & 83.0 & 31.0 & 0.567 & 4.5 & 12.5 & 98.0 & 1858.1 \\
+ & 7         & 84.5 & 35.5 & 0.601 & 3.0 & 12.5 & 98.5 & 1858.1 \\
+ & 8         & 87.5 & 35.5 & 0.618 & 2.5 & 10.0 & 98.5 & 1858.1 \\
+ & 9         & 87.5 & 35.5 & 0.606 & 2.5 & 10.0 & 99.5 & 1858.1 \\
+ & 10 (last) & 87.0 & 39.5 & 0.642 & 2.0 & 11.0 & 100.0 & 1858.1 \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Quote-First (All / Edges / Mid)}} & \textbf{85.0} / 85.8 / 84.1 & \textbf{34.2} & \textbf{0.595} & \textbf{2.8} & 12.3 & \textbf{99.0} & 1858.1 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:main} and Fig.~\ref{fig:ucurve} present the full position-wise results across all $4{,}000$ runs. Table~\ref{tab:tests} summarizes the paired hypothesis tests.
+
+\begin{table}[t]
+\centering
+\caption{Paired hypothesis tests ($N=200$ questions; $5{,}000$ bootstrap resamples and exact two-sided McNemar tests).}
+\label{tab:tests}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Comparison / Test} & \textbf{Effect (95\% CI)} & \textbf{$p$-val.} \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Within-Condition Positional Bias (Edges vs.\ Mid 4--7)}} \\
+Base: Subspan EM drop ($\Delta_{\text{U}}$) & $+11.00$ pp $[6.88, 15.38]$ & $<.0002$ \\
+Base: Strict EM drop & $+7.50$ pp $[3.62, 11.50]$ & $<.0002$ \\
+Base: Token F1 drop & $+0.095$ $[0.061, 0.131]$ & $<.0002$ \\
+Base: Mid Refusal spike & $+9.88$ pp $[5.88, 13.88]$ & $<.0002$ \\
+Base: Pos.\ 1 vs.\ 5 (McNemar) & $+11.00$ pp ($29$ vs.\ $7$) & $.00031$ \\
+Base: Pos.\ 10 vs.\ 5 (McNemar) & $+14.50$ pp ($35$ vs.\ $6$) & $5\times 10^{-6}$ \\
+\midrule
+QF: Subspan EM drop ($\Delta_{\text{U}}$) & $+1.62$ pp $[-1.50, 4.75]$ & $.3308$ \\
+QF: Mid Refusal spike & $+1.25$ pp $[-0.75, 3.38]$ & $.2508$ \\
+QF: Pos.\ 1 vs.\ 5 (McNemar) & $0.00$ pp ($12$ vs.\ $12$) & $1.000$ \\
+QF: Pos.\ 10 vs.\ 5 (McNemar) & $+2.50$ pp ($16$ vs.\ $11$) & $.4421$ \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Cross-Condition Gain (Quote-First minus Baseline)}} \\
+Overall Subspan EM gain & $+7.45$ pp $[3.15, 11.80]$ & $.0008$ \\
+Middle (4--7) Subspan EM & $+8.88$ pp $[3.62, 14.12]$ & $.0016$ \\
+Overall Token F1 gain & $+0.057$ $[0.019, 0.096]$ & $.0052$ \\
+Overall Refusal change & $-10.00$ pp $[-13.4, -6.7]$ & $<.0002$ \\
+U-curve depth change ($\Delta_{\text{U}}$) & $-9.38$ pp $[-13.88, -4.75]$ & $<.0002$ \\
+Pos.\ 5 Subspan EM (McNemar) & $+11.00$ pp ($35$ vs.\ $13$) & $.00209$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Persistence of the U-Shaped Curve Under Baseline}
+Under the Baseline prompt, \texttt{Qwen/Qwen2.5-7B-Instruct} displays an unmistakable U-shaped accuracy curve even though the prompt averages only $1{,}828.1$ tokens---less than $6\%$ of its 32K native context window. Subspan EM peaks at the two boundaries---$84.5\%$ at position~1 and $88.0\%$ at position~10 (mean $86.25\%$)---and falls sharply once the gold paragraph leaves the first position, dropping to $72.0\%$ at position~3 and averaging $75.25\%$ across middle positions 4--7. The paired U-curve drop is $\Delta_{\text{U}} = +11.00$~pp ($95\%$ CI $[6.88, 15.38]$, $p < 0.0002$). Pairwise McNemar tests confirm both primacy (position~1 vs.\ 5: $29$ wins vs.\ $7$ losses, $p = 0.00031$) and strong recency (position~10 vs.\ 5: $35$ wins vs.\ $6$ losses, $p = 5.0 \times 10^{-6}$).
+
+The same U-shaped pattern reproduces across strict SQuAD EM ($35.0\%$ at pos.\ 1 and $39.0\%$ at pos.\ 10 vs.\ $28.5\%$--$30.0\%$ in positions 3--8; $\Delta_{\text{U}} = +7.50$~pp, $p < 0.0002$) and Token F1 ($0.587$ and $0.635$ at the edges vs.\ $0.499$--$0.525$ in the middle; $\Delta_{\text{U}} = +0.0954$, $p < 0.0002$), as plotted in Fig.~\ref{fig:detail}(a). Notably, recency slightly outperforms primacy ($88.0\%$ vs.\ $84.5\%$ Subspan EM; $0.635$ vs.\ $0.587$ F1), consistent with the question appearing immediately after Document~10.
+
+\subsection{Failure Mode Decomposition: False Abstention vs.\ Hallucination}
+Fig.~\ref{fig:ucurve}(b) exposes a striking asymmetry between the two error modes. Under Baseline, wrong non-refusal answers remain nearly flat across all 10 positions ($8.0\%$--$12.5\%$, mean $9.75\%$). In contrast, \emph{false refusals} trace a sharp inverted-U arch: only $6.0\%$ at position~1 and $4.0\%$ at position~10, surging to $14.0\%$--$17.0\%$ throughout positions 2--8 (middle-vs-edge spike of $+9.88$~pp, 95\% CI $[5.88, 13.88]$, $p < 0.0002$). Comparing the accuracy drop ($-11.00$~pp) against the refusal spike ($+9.88$~pp) reveals that roughly \textbf{$90\%$ of the Lost-in-the-Middle accuracy drop in Baseline is caused by false abstention}---the model claiming \emph{``I do not know''} when the gold passage is present in the interior of the prompt---rather than fabricated answers.
+
+\subsection{Quote-First Grounding Eliminates the U-Curve Drop}
+Adding the Quote-First instruction produces three decisive improvements:
+\begin{enumerate}
+  \item \textbf{Flattening of positional bias:} Quote-First raises middle-position Subspan EM from $75.25\%$ to $84.12\%$ ($+8.88$~pp, $p = 0.0016$; McNemar at position~5: $35$ vs.\ $13$, $p = 0.00209$) while matching Baseline at the edges ($85.75\%$ vs.\ $86.25\%$). Consequently, U-curve depth shrinks from $+11.00$~pp to $+1.62$~pp ($95\%$ CI $[-1.50, 4.75]$, $p = 0.3308$)---statistically indistinguishable from a flat line and an $85\%$ reduction in depth ($-9.38$~pp, $p < 0.0002$).
+  \item \textbf{Collapse of false refusals:} Overall false refusals drop by $78\%$, from $12.75\%$ down to $2.75\%$ ($-10.00$~pp, $p < 0.0002$), and the middle-position refusal spike vanishes ($+1.25$~pp, $p = 0.2508$).
+  \item \textbf{Consistent multi-metric gains:} Overall Subspan EM rises $+7.45$~pp ($77.50\% \rightarrow 84.95\%$, $p = 0.0008$), Token F1 rises $+0.0571$ ($0.5383 \rightarrow 0.5954$, $p = 0.0052$), and Strict EM rises $+2.85$~pp ($31.30\% \rightarrow 34.15\%$). Notably, a smaller residual edge-vs-middle gradient persists on strict EM ($+4.75$~pp, $p = 0.0056$) and F1 ($+0.0431$, $p = 0.0004$), reflecting slightly more concise wording at position~10.
+\end{enumerate}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../outputs/figure2_metrics_detail.pdf}
+  \caption{\textbf{(a)}~Token F1 and Strict SQuAD Exact Match across gold positions 1--10, showing consistent gains for Quote-First across interior positions. \textbf{(b)}~Mechanistic diagnostic for Quote-First: verbatim gold-paragraph grounding stays between $98.0\%$ and $100.0\%$ across all positions, demonstrating that the model reliably locates the gold passage even in the middle once prompted to extract evidence explicitly.}
+  \label{fig:detail}
+\end{figure*}
+
+\subsection{Mechanistic Diagnosis and Qualitative Error Analysis}
+Why does Quote-First eliminate positional degradation? Fig.~\ref{fig:detail}(b) provides direct mechanistic evidence: the \texttt{quote\_from\_gold} rate stays between \textbf{$98.0\%$ and $100.0\%$ across all 10 positions} ($98.95\%$ overall). Even more remarkably, among all $246$ non-refusal wrong answers produced by Quote-First across $2{,}000$ runs, $245/246$ (\textbf{$99.6\%$}) still quoted a sentence verbatim from the \emph{correct} gold paragraph; $98/246$ ($39.8\%$) achieved $\text{Token F1} > 0.25$ (primarily valid lexical paraphrases or verbose rephrasings that miss exact subspan matching), while the remaining cases involved intra-paragraph comprehension errors rather than distractor confusion.
+
+This finding refines how we interpret Lost in the Middle in modern 7B models: the attention layers \emph{do} retain access to middle passages at $\sim$1.83K tokens, because an explicit quote prompt recovers the right sentence $\sim$99\% of the time. Under single-step Baseline prompting, however, reduced attention salience to interior documents appears to push the model's safety/abstention calibration past its refusal threshold.
+
+Table~\ref{tab:qualitative} illustrates both behaviors with real completions from our dataset. Across $200$ questions, $14$ questions exhibit the exact textbook rescue pattern at position~5 (Baseline correct at positions~1 and 10, falsely refusing at position~5, and Quote-First quoting verbatim and answering accurately at position~5), while $6$ questions at position~5 illustrate the abstention--wrong-answer tradeoff (converting a Baseline refusal into a wrong answer despite quoting the gold paragraph).
+
+\begin{table*}[t]
+\centering
+\caption{Qualitative examples at gold position~5 from \texttt{outputs/results.jsonl} illustrating (top) classic U-curve false-refusal rescues by Quote-First and (bottom) the abstention--wrong-answer tradeoff.}
+\label{tab:qualitative}
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{} >{\raggedright\arraybackslash}p{0.21\textwidth} >{\raggedright\arraybackslash}p{0.14\textwidth} >{\raggedright\arraybackslash}p{0.23\textwidth} >{\raggedright\arraybackslash}p{0.35\textwidth} @{}}
+\toprule
+\textbf{Question} & \textbf{Gold Answer} & \textbf{Baseline (Pos.\ 1 / 5 / 10)} & \textbf{Quote-First (Pos.\ 5)} \\
+\midrule
+Who did the geographic scholars work for? & \texttt{colonizing empires} & Pos.\ 1: \emph{\dots worked under colonizing empires.} \newline Pos.\ 5: \textbf{\emph{I do not know.}} \newline Pos.\ 10: \emph{\dots worked for colonizing empires.} & \emph{Quote:} ``According to geographic scholars under colonizing empires, the world could be split into climatic zones.'' \newline \emph{Answer:} \textbf{Colonizing empires.} (Rescued) \\
+\midrule
+What was the goal of this Roman disobedience? & \texttt{prevent the installation of pagan images} & Pos.\ 1: \emph{To prevent the installation of pagan images\dots} \newline Pos.\ 5: \textbf{\emph{I do not know.}} \newline Pos.\ 10: \emph{To prevent the installation of pagan images\dots} & \emph{Quote:} ``Unarmed Jews gathered in the streets to prevent the installation of pagan images in the Temple in Jerusalem.'' \newline \emph{Answer:} \textbf{To prevent the installation of pagan images\dots} (Rescued) \\
+\midrule
+What religion did Henry renounce upon ascending the throne? & \texttt{Protestantism} & Pos.\ 5: \emph{I do not know.} & \emph{Quote:} Extracted verbatim from gold paragraph (\texttt{quote\_from\_gold=1}). \newline \emph{Answer:} \textbf{Roman Catholicism.} (Wrong answer; inverted relation) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Compute Cost and Error Tradeoffs}
+Quote-First is not free. While input prompt overhead is negligible ($+30.0$ tokens, $+1.6\%$), mean output length increases $3.67\times$ ($16.5 \rightarrow 60.5$ generated tokens), directly increasing decoding latency in proportion to sentence length. Second, suppressing false refusals ($-10.00$~pp) carries a modest $+2.55$~pp increase in wrong non-refusal answers ($9.75\% \rightarrow 12.30\%$). For answerable RAG queries, the net gain is strongly positive ($+7.45$~pp Subspan EM overall, $+8.88$~pp in the middle), but deployment in high-stakes domains must weigh reduced abstention against increased error rate on ambiguous or unanswerable queries.
+
+\section{Discussion and Limitations}
+\label{sec:limitations}
+
+Several limitations qualify our findings and point to natural extensions:
+\begin{enumerate}
+  \item \textbf{Context Length ($\sim$1.83K vs.\ 4K--32K+ Tokens):} Ten SQuAD~v2 paragraphs average $\sim$1.83K tokens, shorter than 4K--8K+ enterprise RAG prompts. In a 20-document ($\sim$3.5K token) TF-IDF hard-distractor calibration pilot run during development, Baseline middle-position refusals rose further (to $50\%$--$60\%$) while Quote-First continued to recover large gains, suggesting our 10-document random-distractor setting represents a \emph{conservative lower bound} on positional degradation. Full multi-length sweeps (20--30 documents) remain important future work.
+  \item \textbf{Answerable-Only Evaluation:} Because all 200 sampled SQuAD~v2 questions are answerable, every refusal is a false negative. Because Quote-First strongly lowers abstention ($12.75\% \rightarrow 2.75\%$), future work should pair answerable questions with SQuAD~v2's \emph{unanswerable} split to verify whether Quote-First preserves appropriate refusal when no gold evidence is present.
+  \item \textbf{Single Model and 4-Bit Quantization:} Our experiments evaluate \texttt{Qwen/Qwen2.5-7B-Instruct} under 4-bit NF4 quantization. While NF4 closely tracks \texttt{bfloat16} quality~\cite{dettmers2023qlora}, quantization noise could slightly amplify positional sensitivity; replicating across \texttt{bfloat16} weights, smaller/larger scales (3B--32B), and reasoning-trained models (e.g., Qwen3 thinking mode) would test generality across architectures.
+  \item \textbf{Random vs.\ Retrieved Hard Distractors:} Random cross-article paragraphs test pure positional interference without topical confusion. Our sampling script already supports pure-Python TF-IDF hard distractors (\texttt{{-}{-}strategy tfidf}) to facilitate follow-up studies with topically overlapping distractors.
+  \item \textbf{Lexical vs.\ Semantic Evaluation:} Strict SQuAD EM ($31.3\%$--$34.2\%$) penalizes brief complete-sentence answers despite concise-answer instructions. Subspan EM and Token F1 mitigate verbosity penalties, though automated semantic judges or human annotation could further separate valid paraphrases from genuine comprehension errors.
+\end{enumerate}
+
+\section{Conclusion and Reproducibility}
+\label{sec:conclusion}
+
+We revisited the ``Lost in the Middle'' phenomenon in a modern 7B instruction-tuned LLM (\texttt{Qwen/Qwen2.5-7B-Instruct}) using a rigorously controlled, leakage-free SQuAD~v2 multi-document QA benchmark ($N=200$, $4{,}000$ runs). Positional degradation clearly persists: Baseline Subspan EM drops $11.00$~pp in middle positions ($p < 0.0002$), driven almost entirely by a $+9.88$~pp surge in false abstentions. Requiring the model to quote the relevant sentence verbatim before answering (\emph{Quote-First}) statistically eliminates the U-shaped accuracy drop ($+1.62$~pp, $p = 0.331$), cuts false refusals by $78\%$, and achieves $98.95\%$ gold-paragraph grounding across all positions, at the cost of $3.67\times$ longer completions and a $+2.55$~pp rise in wrong non-refusal answers.
+
+\textbf{Reproducibility.} All source code, pinned dependencies (\texttt{requirements.txt}), configuration (\texttt{config.yaml}), cached dataset loader, and full $4{,}000$-record outputs are included in our repository. Every table, figure, and statistical test can be verified in under 3 seconds via \texttt{python reproduce.py {-}{-}verify-only}, smoke-tested end-to-end on GPU in $\sim$1.5 minutes via \texttt{python reproduce.py {-}{-}smoke-test}, or reproduced completely from scratch via \texttt{python reproduce.py {-}{-}overwrite}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

@@ -1,0 +1,11 @@
+# Core runtime dependencies (verified on Python 3.13.14 + CUDA 12.6)
+# Install PyTorch with your matching CUDA wheel first if on GPU, e.g.:
+#   pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126
+torch==2.14.1
+transformers==5.27.0
+bitsandbytes==0.50.2
+accelerate==1.16.0
+huggingface-hub==2.6.0
+PyYAML==6.0.4
+numpy==2.5.5
+matplotlib==3.11.2

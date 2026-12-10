@@ -1,0 +1,26 @@
+# DASE7506 final project: Does "Lost in the Middle" Still Happen in 2026 Small/Medium LLMs?
+# Single source of truth for all experiment settings.
+
+seed: 42
+
+data:
+  # Official SQuAD 2.0 dev split (answerable + unanswerable).
+  squad_v2_dev_url: "https://rajpurkar.github.io/SQuAD-explorer/dataset/dev-v2.0.json"
+  cache_dir: "data"
+
+experiment:
+  n_questions: 200                                  # answerable SQuAD v2 dev questions (seeded sample)
+  n_docs: 10                                        # documents per prompt: 1 gold + 9 distractors
+  distractor_strategy: "random"                     # random paragraphs from OTHER articles, zero gold-answer leakage
+  gold_positions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]   # 1-indexed position of gold paragraph
+  conditions: [baseline, quote_first]               # baseline vs. quote-first grounding
+
+model:
+  name: "Qwen/Qwen2.5-7B-Instruct"
+  load_in_4bit: true                                # 4-bit NF4 via bitsandbytes (~5.5 GB weights; fits 10 GB GPU)
+  attn_implementation: "sdpa"                       # PyTorch scaled dot-product attention
+  max_new_tokens_short: 64                          # concise Answer: line for baseline / query_first
+  max_new_tokens_quote: 220                         # verbatim Quote: sentence + concise Answer: line
+  batch_size: 2                                     # stays well under 10 GB VRAM (avoids WDDM spillover; divides 10 cleanly)
+
+output_dir: "outputs"
